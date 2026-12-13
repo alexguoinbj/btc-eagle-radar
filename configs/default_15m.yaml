@@ -1,0 +1,136 @@
+# BTC 永续合约短线 Chronos-3 + LightGBM 融合系统配置中心
+# 注意：所有路径、窗口、阈值、费率集中管理，严禁在代码中硬编码。
+
+project:
+  name: "btc_short_term_c3"
+  symbol: "BTCUSDT"
+  # 默认本地目录；在 Google Colab 运行时改为 "/content/drive/MyDrive/btc_short_term_c3/data"
+  base_dir: "./data"
+
+paths:
+  raw_binance_klines: "raw/binance_klines"
+  raw_binance_oi: "raw/binance_oi"
+  raw_jin10: "raw/jin10_raw"
+  feature_store: "feature_store"
+  checkpoints_chronos3: "checkpoints/chronos3"
+  oof_predictions: "oof_predictions.parquet"
+  reports: "reports"
+
+time:
+  # 默认 15m，支持切换 5m，禁止下探 1m
+  interval: "15m"
+  allowed_intervals: ["15m", "5m"]
+  # 必须为 16 的整数倍（对齐 Chronos-3 patch_size=16），支持 2048 消融
+  context_length: 4096
+  patch_size: 16
+  # 15m 下对应未来 4 小时；5m 下对应未来 80 分钟
+  prediction_length: 16
+
+ingest:
+  binance_vision_base_url: "https://data.binance.vision"
+  request_timeout_sec: 30
+  max_retries: 3
+  retry_backoff_sec: 2.0
+  skip_existing: true
+  # 日度 metrics 压缩包中缺失日期（如未来日期或归档延迟）允许跳过
+  allow_missing_daily_metrics: true
+  jin10:
+    enabled: true
+    # 无金十文件时自动优雅降级，不阻断 Exp 1 ~ Exp 3
+    graceful_degrade_if_missing: true
+
+chronos3:
+  # 默认 amazon/chronos-3-base (473M)；Colab T4 快速冒烟测试可切为 amazon/chronos-3-small (156M)
+  model_name: "amazon/chronos-3-base"
+  # 强制关闭文本引导，避免延迟及与 max/min 聚合头互斥
+  use_text: false
+  batch_size: 16
+  checkpoint_every_n: 500
+  # 目标列默认 close，支持切为 log_return_1 消融
+  target_column: "close"
+  historical_covariates:
+    - "taker_buy_ratio"
+    - "oi_pct_change_1"
+    - "perp_spot_basis"
+    - "funding_rate"
+    - "hl_range_pct"
+  future_covariates:
+    - "is_us_session"
+    - "is_weekend"
+    - "mins_to_funding"
+    - "mins_to_jin10_5star"
+  quantile_levels: [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
+  agg_quantile_levels: [0.10, 0.50, 0.90]
+
+features:
+  # 仅允许有限前向填充 ffill，严禁 bfill/interpolate
+  ffill_limit_bars: 8
+  cvd_windows: [4, 16, 64]
+  vol_zscore_window: 32
+  oi_pct_change_windows: [1, 4, 16]
+  basis_zscore_window: 96
+  atr_window: 14
+  rv_window: 16
+  extreme_dist_window: 96
+  include_liquidation_features: false
+  us_session_utc_start: "13:30"
+  us_session_utc_end: "20:00"
+  funding_settlement_hours_utc: [0, 8, 16]
+  jin10_countdown_cap_mins: 240
+  jin10_high_star_threshold: 4
+  jin10_cooldown_mins: 15
+  jin10_surprise_z_threshold: 2.0
+
+labeling:
+  horizon_bars: 16
+  hard_stop_pct: 0.025
+  trailing_activation_pct: 0.015
+  trailing_callback_rate: 0.008
+  # 同根 K 线内同时触及止损与激活价时，一律按先触发硬止损保守处理
+  conservative_stop_first: true
+
+modeling:
+  train_days: 90
+  test_days: 14
+  # 训练集末尾与测试集开头之间强制隔离 >= prediction_length 根 K 线
+  purge_gap_bars: 16
+  val_ratio: 0.2
+  lgbm_params:
+    objective: "binary"
+    metric: "binary_logloss"
+    learning_rate: 0.03
+    num_leaves: 31
+    min_child_samples: 50
+    subsample: 0.8
+    colsample_bytree: 0.8
+    n_estimators: 500
+    random_state: 42
+    n_jobs: -1
+    verbose: -1
+  early_stopping_rounds: 50
+
+signal_gating:
+  min_mins_to_jin10_5star: 15
+  min_band_width_16: 0.015
+  min_upside_q50: 0.012
+  min_downside_q50: 0.012
+  min_long_rr: 1.5
+  min_short_rr: 1.5
+  min_prob_margin: 0.05
+  dynamic_stop:
+    min_stop_pct: 0.012
+    max_stop_pct: 0.025
+    q10_multiplier: 1.1
+  dynamic_trailing:
+    min_activation_pct: 0.015
+    upside_multiplier: 0.8
+    callback_rate: 0.008
+
+backtest:
+  initial_capital: 100000.0
+  # 单边 Taker 手续费 0.05%
+  taker_fee_rate: 0.0005
+  # 单边滑点 0.03%
+  slippage_rate: 0.0003
+  close_on_reverse_signal: false
+  target_profit_factor: 1.3

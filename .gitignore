@@ -1,0 +1,19 @@
+# Local cached datasets & outputs
+data/
+outputs/
+artifacts/
+.radar_state/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual envs & secrets
+.venv/
+venv/
+.env
+*.zip
