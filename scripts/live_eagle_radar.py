@@ -680,9 +680,14 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
                 sep = "&" if "?" in target_url else "?"
                 target_url = f"{target_url}{sep}timestamp={ts_ms}&sign={sign}"
 
+            ding_kw = os.getenv("DINGTALK_KEYWORD", "").strip()
+            kw_prefix = f"【{ding_kw}】" if ding_kw and ding_kw not in title and ding_kw not in markdown_body else ""
             r = requests.post(
                 target_url,
-                json={"msgtype": "markdown", "markdown": {"title": title, "text": f"### {title}\n\n{markdown_body}"}},
+                json={
+                    "msgtype": "markdown",
+                    "markdown": {"title": f"{kw_prefix}{title}", "text": f"### {kw_prefix}{title}\n\n{markdown_body}"},
+                },
                 timeout=15,
             )
             r.raise_for_status()
