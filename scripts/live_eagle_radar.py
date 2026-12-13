@@ -49,6 +49,19 @@ from src.ingest.us_market_ingest import (
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 BJ_TZ = "Asia/Shanghai"
+_MEM_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def _cache_get(key: str, ttl_sec: float) -> Any | None:
+    hit = _MEM_CACHE.get(key)
+    if hit is not None and (time.monotonic() - hit[0]) < ttl_sec:
+        return hit[1]
+    return None
+
+
+def _cache_set(key: str, val: Any) -> Any:
+    _MEM_CACHE[key] = (time.monotonic(), val)
+    return val
 
 
 def fetch_okx_btc_4h(limit: int = 320) -> tuple[pd.DataFrame, float, pd.Timestamp]:
@@ -134,12 +147,31 @@ def fetch_gateio_btc_4h(limit: int = 320) -> tuple[pd.DataFrame, float, pd.Times
 
 
 def fetch_btc_4h_with_fallback(limit: int = 320) -> tuple[pd.DataFrame, float, pd.Timestamp]:
-    """优先拉取 OKX 永续 4H K 线，失败自动无缝切换 Gate.io 永续。"""
+    """优先拉取 OKX 永续 4H K 线（历史分页缓存10分钟，每30秒仅拉最新页刷新现价与新收线），失败自动切 Gate.io。"""
+    base_df = _cache_get("btc_4h_base", ttl_sec=600.0)
+    if base_df is not None:
+        try:
+            df_head, live_price, live_ts = fetch_okx_btc_4h(limit=5)
+            merged = (
+                pd.concat([base_df, df_head], ignore_index=True)
+                .sort_values("close_time_utc")
+                .drop_duplicates("close_time_utc", keep="last")
+                .tail(limit)
+                .reset_index(drop=True)
+            )
+            return merged, live_price, live_ts
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
-        return fetch_okx_btc_4h(limit=limit)
+        df_full, live_price, live_ts = fetch_okx_btc_4h(limit=limit)
+        _cache_set("btc_4h_base", df_full)
+        return df_full, live_price, live_ts
     except Exception as exc:  # noqa: BLE001
         print(f"[WARN] OKX 接口受限 ({exc})，自动切换 Gate.io 备用源...", flush=True)
-        return fetch_gateio_btc_4h(limit=limit)
+        df_full, live_price, live_ts = fetch_gateio_btc_4h(limit=limit)
+        _cache_set("btc_4h_base", df_full)
+        return df_full, live_price, live_ts
 
 
 def compute_btc_4h_metrics(df_4h: pd.DataFrame, live_price: float) -> dict[str, Any]:
@@ -204,10 +236,16 @@ def compute_btc_4h_metrics(df_4h: pd.DataFrame, live_price: float) -> dict[str, 
 
 
 def fetch_macro_snapshot(now_utc: pd.Timestamp) -> dict[str, Any]:
-    """拉取跨市场实时/最近闭合宏观与链上快照（全部异常安全降级）。"""
+    """拉取跨市场实时/最近闭合宏观与链上快照（分级 TTL 缓存防高频轮询限流）。"""
     snap: dict[str, Any] = {}
 
     def _safe_yahoo(sym: str, lookback_4h: int = 4, lookback_24h: int = 24) -> dict[str, Any]:
+        ckey = f"yahoo:{sym}"
+        cached = _cache_get(ckey, ttl_sec=55.0)
+        if cached is not None:
+            out = dict(cached)
+            out["age_hours"] = float((now_utc - out["last_ts_utc"]).total_seconds() / 3600.0)
+            return out
         try:
             df = fetch_yahoo_1h(sym, range_str="10d")
             if df.empty:
@@ -217,7 +255,7 @@ def fetch_macro_snapshot(now_utc: pd.Timestamp) -> dict[str, Any]:
             age_hours = float((now_utc - last_ts).total_seconds() / 3600.0)
             ret_4h = float(last_close / df["close"].iloc[-1 - lookback_4h] - 1.0) if len(df) > lookback_4h else np.nan
             ret_24h = float(last_close / df["close"].iloc[-1 - min(lookback_24h, len(df) - 1)] - 1.0)
-            return {
+            res = {
                 "ok": True,
                 "price": last_close,
                 "last_ts_utc": last_ts,
@@ -225,6 +263,7 @@ def fetch_macro_snapshot(now_utc: pd.Timestamp) -> dict[str, Any]:
                 "ret_4h": ret_4h,
                 "ret_24h": ret_24h,
             }
+            return _cache_set(ckey, res)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "err": str(exc)}
 
@@ -234,30 +273,44 @@ def fetch_macro_snapshot(now_utc: pd.Timestamp) -> dict[str, Any]:
     snap["vix"] = _safe_yahoo("^VIX", lookback_4h=4, lookback_24h=7)
     snap["dxy"] = _safe_yahoo("DX-Y.NYB", lookback_4h=4, lookback_24h=23)
 
-    # 稳定币 7 日增速（DefiLlama）
-    try:
-        df_stb = fetch_defillama_stablecoins()
-        cur_mcap = float(df_stb["stablecoin_mcap_usd"].iloc[-1])
-        prev_7d = float(df_stb["stablecoin_mcap_usd"].iloc[-8])
-        snap["stablecoins"] = {
-            "ok": True,
-            "mcap_b": cur_mcap / 1e9,
-            "chg_7d": cur_mcap / prev_7d - 1.0,
-            "date_utc": df_stb["date_utc"].iloc[-1],
-        }
-    except Exception as exc:  # noqa: BLE001
-        snap["stablecoins"] = {"ok": False, "err": str(exc)}
+    # 稳定币 7 日增速（DefiLlama 日度数据，进程内缓存 10 分钟）
+    stb_cached = _cache_get("defillama_stb", ttl_sec=600.0)
+    if stb_cached is not None:
+        snap["stablecoins"] = stb_cached
+    else:
+        try:
+            df_stb = fetch_defillama_stablecoins()
+            cur_mcap = float(df_stb["stablecoin_mcap_usd"].iloc[-1])
+            prev_7d = float(df_stb["stablecoin_mcap_usd"].iloc[-8])
+            snap["stablecoins"] = _cache_set(
+                "defillama_stb",
+                {
+                    "ok": True,
+                    "mcap_b": cur_mcap / 1e9,
+                    "chg_7d": cur_mcap / prev_7d - 1.0,
+                    "date_utc": df_stb["date_utc"].iloc[-1],
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            snap["stablecoins"] = {"ok": False, "err": str(exc)}
 
-    # 恐慌与贪婪指数（Alternative.me）
-    try:
-        df_fng = fetch_fear_greed_index(limit=10)
-        snap["fng"] = {
-            "ok": True,
-            "value": float(df_fng["fng_value"].iloc[-1]),
-            "date_utc": df_fng["date_utc"].iloc[-1],
-        }
-    except Exception as exc:  # noqa: BLE001
-        snap["fng"] = {"ok": False, "err": str(exc)}
+    # 恐慌与贪婪指数（Alternative.me 日度数据，进程内缓存 10 分钟）
+    fng_cached = _cache_get("alt_fng", ttl_sec=600.0)
+    if fng_cached is not None:
+        snap["fng"] = fng_cached
+    else:
+        try:
+            df_fng = fetch_fear_greed_index(limit=10)
+            snap["fng"] = _cache_set(
+                "alt_fng",
+                {
+                    "ok": True,
+                    "value": float(df_fng["fng_value"].iloc[-1]),
+                    "date_utc": df_fng["date_utc"].iloc[-1],
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            snap["fng"] = {"ok": False, "err": str(exc)}
 
     return snap
 
@@ -768,8 +821,7 @@ def maybe_notify_and_write_summary(
     summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
     if summary_path:
         try:
-            with Path(summary_path).open("a", encoding="utf-8") as f:
-                f.write(md_body + "\n")
+            Path(summary_path).write_text(md_body + "\n", encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
 
@@ -843,9 +895,10 @@ def run_once(
 def main() -> None:
     parser = argparse.ArgumentParser(description="BTC 熬鹰双引擎 3x 实时雷达")
     parser.add_argument("--watch", type=int, default=0, help="持续轮询间隔秒数（0 表示仅运行一次）")
+    parser.add_argument("--max-duration", type=int, default=0, help="持续轮询最长运行总秒数（0 表示不限时，用于云端容器平滑接力）")
     parser.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
-    parser.add_argument("--notify", action="store_true", help="当触发信号时自动发送微信通知")
-    parser.add_argument("--force-notify", action="store_true", help="强制立即发送一次微信通知（用于测试）")
+    parser.add_argument("--notify", action="store_true", help="当触发信号时自动发送微信/钉钉通知")
+    parser.add_argument("--force-notify", action="store_true", help="强制立即发送一次通知（用于测试）")
     parser.add_argument(
         "--state-file",
         type=str,
@@ -859,11 +912,24 @@ def main() -> None:
         run_once(as_json=args.json, notify=args.notify, force_notify=args.force_notify, state_file=state_path)
         return
 
+    start_mono = time.monotonic()
+    tick = 0
     while True:
+        tick += 1
         try:
-            run_once(as_json=args.json, notify=args.notify, force_notify=args.force_notify, state_file=state_path)
+            run_once(
+                as_json=args.json,
+                notify=args.notify,
+                force_notify=(args.force_notify and tick == 1),
+                state_file=state_path,
+            )
         except Exception as exc:  # noqa: BLE001
-            print(f"[ERROR] 雷达扫描失败: {exc}", flush=True)
+            print(f"[ERROR] 雷达第 {tick} 次扫描失败: {exc}", flush=True)
+
+        if args.max_duration > 0 and (time.monotonic() - start_mono + args.watch) >= args.max_duration:
+            elapsed = time.monotonic() - start_mono
+            print(f"[RELAY] 本班次已完成 {tick} 轮高频巡检（耗时 {elapsed:.1f}s），平滑退出交棒下一班容器。", flush=True)
+            break
         time.sleep(args.watch)
 
 

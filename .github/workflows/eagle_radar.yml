@@ -2,15 +2,19 @@ name: BTC Eagle 3x Live Radar
 
 on:
   schedule:
-    # 每 5 分钟自动扫描一次
+    # 每 5 分钟唤醒接力容器，容器内每 30 秒高频实时扫描一次
     - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       force_notify:
-        description: "强制推送一次当前看板到微信（用于测试微信绑定或随时查盘）"
+        description: "强制推送一次当前看板到微信/钉钉（用于测试绑定或随时查盘）"
         required: false
         default: true
         type: boolean
+
+concurrency:
+  group: btc-eagle-live-radar
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -18,7 +22,7 @@ permissions:
 jobs:
   scan-and-notify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
 
     steps:
       - name: Checkout repository
@@ -42,7 +46,7 @@ jobs:
           restore-keys: |
             radar-state-
 
-      - name: Run BTC Dual-Engine 3x Radar
+      - name: Run BTC Dual-Engine 3x Radar (30s High-Frequency Relay)
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
@@ -54,8 +58,10 @@ jobs:
           mkdir -p .radar_state
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_notify }}" = "true" ]; then
             python scripts/live_eagle_radar.py --notify --force-notify
-          else
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python scripts/live_eagle_radar.py --notify
+          else
+            python scripts/live_eagle_radar.py --notify --watch 30 --max-duration 270
           fi
 
       - name: Save 4H signal deduplication state
