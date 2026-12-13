@@ -621,7 +621,11 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
                 timeout=15,
             )
             r.raise_for_status()
-            sent.append(f"PushPlus({r.json().get('code')})")
+            js = r.json()
+            if js.get("code") == 200:
+                sent.append("PushPlus(OK)")
+            else:
+                print(f"[WARN] PushPlus 返回非200 ({js.get('code')}): {js.get('msg')} {js.get('data', '')}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] PushPlus 推送失败: {exc}", flush=True)
 
@@ -634,7 +638,11 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
                 timeout=15,
             )
             r.raise_for_status()
-            sent.append("ServerChan(OK)")
+            js = r.json()
+            if js.get("code") == 0:
+                sent.append("ServerChan(OK)")
+            else:
+                print(f"[WARN] Server酱 返回异常 ({js.get('code')}): {js.get('message')}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] Server酱 推送失败: {exc}", flush=True)
 
@@ -647,7 +655,11 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
                 timeout=15,
             )
             r.raise_for_status()
-            sent.append("WeComWebhook(OK)")
+            js = r.json()
+            if js.get("errcode") == 0:
+                sent.append("WeComWebhook(OK)")
+            else:
+                print(f"[WARN] 企业微信 Webhook 返回异常 ({js.get('errcode')}): {js.get('errmsg')}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] 企业微信 Webhook 推送失败: {exc}", flush=True)
 
