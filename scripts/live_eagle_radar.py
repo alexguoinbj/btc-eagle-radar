@@ -557,37 +557,87 @@ def render_markdown_card(
     news: dict[str, Any],
     sig: dict[str, Any],
 ) -> tuple[str, str]:
-    """生成适合手机微信推送与 GitHub Step Summary 的 Markdown 标题与正文。"""
-    now_bj = now_utc.tz_convert(BJ_TZ).strftime("%Y-%m-%d %H:%M")
+    """生成适合手机微信/钉钉推送与 GitHub Step Summary 的直白下单指令卡片。"""
+    now_bj_ts = now_utc.tz_convert(BJ_TZ)
+    now_bj = now_bj_ts.strftime("%Y-%m-%d %H:%M")
+    deadline_24h_bj = (now_bj_ts + pd.Timedelta(hours=24)).strftime("%m-%d %H:%M")
+    deadline_8h_bj = (now_bj_ts + pd.Timedelta(hours=8)).strftime("%m-%d %H:%M")
+
     s1_st = sig["s1"]["status"]
     s4_st = sig["s4"]["status"]
+    cb = news["circuit_breaker_active"]
 
-    if not news["circuit_breaker_active"] and (s1_st in {"LONG", "SHORT"} or s4_st in {"LONG", "SHORT"}):
-        title = f"🚨BTC开单信号 | S1:{s1_st} / S4:{s4_st} @ {btc['live_price']:,.0f}"
-    elif s4_st in {"PRE_LONG", "PRE_SHORT"}:
-        title = f"👀BTC盘中试探突破 | {s4_st} @ {btc['live_price']:,.0f}"
+    active_dir = ""
+    if not cb:
+        if s1_st == "LONG" or s4_st == "LONG":
+            active_dir = "LONG"
+        elif s1_st == "SHORT" or s4_st == "SHORT":
+            active_dir = "SHORT"
+
+    if active_dir == "LONG":
+        title = f"🟢【买入做多】BTC开单信号 @ {btc['live_price']:,.0f}"
+    elif active_dir == "SHORT":
+        title = f"🔴【卖出做空】BTC开单信号 @ {btc['live_price']:,.0f}"
+    elif not cb and s4_st in {"PRE_LONG", "PRE_SHORT"}:
+        action_cn = "准备做多" if s4_st == "PRE_LONG" else "准备做空"
+        title = f"👀【盘中预警·{action_cn}】等4H收线确认 @ {btc['live_price']:,.0f}"
     else:
         title = f"☕BTC雷达巡检 | 空仓观望 @ {btc['live_price']:,.0f}"
 
     md = [
-        f"## 🦅 BTC 熬鹰双引擎 3x 实时雷达（{now_bj} 北京时间）",
-        f"**综合指令**：{sig['final_action']}",
-        "",
-        "### 1. 操作计划与引擎状态",
-        f"- **引擎 S1（纳指+科技滞后狙击）**：`{s1_st}` — {sig['s1']['reason']}",
+        f"## 🦅 BTC 熬鹰双引擎 3x 实时雷达（{now_bj}）",
+        f"**综合结论**：{sig['final_action']}",
     ]
-    if sig["s1"]["plan"]:
+
+    # 触发正式信号时，置顶渲染傻瓜式三步填单指引
+    if not cb and s1_st in {"LONG", "SHORT"} and sig["s1"]["plan"]:
         p = sig["s1"]["plan"]
-        md.append(
-            f"  - 👉 **执行**：**{p['dir']}**（直接市价 `{p['entry']:,.1f}`）｜硬止损 `{p['sl']:,.1f}`｜止盈 `{p['tp2']:,.1f}`｜限时 `{p['max_hold']}`"
+        is_long = s1_st == "LONG"
+        verb = "🟢 买入开多 (Buy / Long)" if is_long else "🔴 卖出开空 (Sell / Short)"
+        close_verb = "卖出平多" if is_long else "买入平空"
+        sl_pct = abs(p["sl"] / p["entry"] - 1.0) * 100
+        tp_pct = abs(p["tp2"] / p["entry"] - 1.0) * 100
+        pos_pct = "100% 策略本金（双引擎共振）" if s4_st == s1_st else "50% 策略本金"
+        md.extend(
+            [
+                "",
+                "### 📋 立即下单照抄指引（引擎 S1：美股异动狙击）",
+                f"- **交易方向**：**{verb}**",
+                f"- **合约模式**：`BTCUSDT 永续` ｜ **逐仓 3x 杠杆** ｜ 动用仓位：**{pos_pct}**",
+                f"- **第 1 步（进场）**：⚡ **直接市价下单**（参考现价 `{p['entry']:,.1f}`，勿挂单等回踩！）",
+                f"- **第 2 步（挂止损）**：🛡️ 成交后立即设置**止损触发价 `{p['sl']:,.1f}`**（距现价 `-{sl_pct:.2f}%`，3x 最多亏 `-{sl_pct*3:.1f}%`）",
+                f"- **第 3 步（挂止盈）**：🎯 设置**全额止盈价 `{p['tp2']:,.1f}`**（`+{tp_pct:.2f}%`，3x 约赚 `+{tp_pct*3:.1f}%`）",
+                f"- **第 4 步（超时平仓）**：⏰ 定闹钟到 **`{deadline_24h_bj}`（满24小时）**，若既没止盈也没止损，手动市价{close_verb}离场！",
+            ]
         )
 
-    md.append(f"- **引擎 S4（4H唐奇安40/20趋势）**：`{s4_st}` — {sig['s4']['reason']}")
-    if sig["s4"]["plan"]:
+    if not cb and s4_st in {"LONG", "SHORT"} and sig["s4"]["plan"]:
         p = sig["s4"]["plan"]
-        md.append(
-            f"  - 👉 **执行**：**{p['dir']}**｜优先Maker挂单 `{p['maker_limit']:,.1f}`｜硬止损 `{p['sl']:,.1f}`｜TP1(减半保本) `{p['tp1_half_be']:,.1f}`｜20轨出场 `{p['trail_exit']:,.1f}`"
+        is_long = s4_st == "LONG"
+        verb = "🟢 买入开多 (Buy / Long)" if is_long else "🔴 卖出开空 (Sell / Short)"
+        sl_pct = abs(p["sl"] / p["maker_limit"] - 1.0) * 100
+        tp1_pct = abs(p["tp1_half_be"] / p["maker_limit"] - 1.0) * 100
+        md.extend(
+            [
+                "",
+                "### 📋 立即下单照抄指引（引擎 S4：4H大趋势突破）",
+                f"- **交易方向**：**{verb}**",
+                "- **合约模式**：`BTCUSDT 永续` ｜ **逐仓 3x 杠杆** ｜ 动用仓位：**50% 策略本金**",
+                f"- **第 1 步（挂单进场）**：⏳ **限价委托（勾选只做Maker）填 `{p['maker_limit']:,.1f}`**（若到 `{deadline_8h_bj}` 满8小时仍未成交，直接撤单放弃！）",
+                f"- **第 2 步（挂止损）**：🛡️ 成交后立即设置**止损触发价 `{p['sl']:,.1f}`**（约 `-{sl_pct:.2f}%`，3x 最多亏 `-{sl_pct*3:.1f}%`）",
+                f"- **第 3 步（减半保本）**：🎯 挂 **50% 仓位止盈价 `{p['tp1_half_be']:,.1f}`**（`+{tp1_pct:.2f}%`）；一旦成交一半，立刻把剩下 50% 仓位的止损改到开仓成本价 `{p['maker_limit']:,.1f}`！",
+                f"- **第 4 步（趋势拿大肉）**：📈 剩余 50% 仓位拿住，直到 4H 收盘反向破 20 轨（当前 `{p['trail_exit']:,.1f}`）再全平。",
+            ]
         )
+
+    md.extend(
+        [
+            "",
+            "### 🔍 双引擎状态明细",
+            f"- **引擎 S1（美股滞后狙击）**：`{s1_st}` — {sig['s1']['reason']}",
+            f"- **引擎 S4（4H唐奇安趋势）**：`{s4_st}` — {sig['s4']['reason']}",
+        ]
+    )
 
     stb = macro.get("stablecoins", {})
     stb_txt = f"{stb['mcap_b']:.2f}B ({stb['chg_7d']*100:+.2f}%)" if stb.get("ok") else "N/A"
@@ -597,14 +647,14 @@ def render_markdown_card(
     md.extend(
         [
             "",
-            "### 2. 核心行情与宏观快照",
+            "### 📊 核心行情与宏观快照",
             f"- **BTC 现价**：`{btc['live_price']:,.1f} USDT`（24H `{btc['btc_ret_24h']*100:+.2f}%`｜4H ATR `{btc['atr14']:,.0f}`）",
             f"- **日线 EMA50**：`{btc['ema50_1d']:,.1f}`（{'多头区' if btc['live_price'] >= btc['ema50_1d'] else '空头区'}）",
             f"- **40 周期突破轨**：上轨 `{btc['live_dc40_high']:,.1f}` / 下轨 `{btc['live_dc40_low']:,.1f}`",
             f"- **20 周期止盈轨**：上轨 `{btc['live_dc20_high']:,.1f}` / 下轨 `{btc['live_dc20_low']:,.1f}`",
             f"- **纳指期货 NQ=F**：`{nq_txt}`",
             f"- **全网稳定币(7d)**：`{stb_txt}`",
-            f"- **红字快讯熔断**：{'⛔ 熔断中' if news['circuit_breaker_active'] else '✅ 正常'}",
+            f"- **红字快讯熔断**：{'⛔ 熔断中' if cb else '✅ 正常'}",
             "",
             "> 风控铁律：逐仓 3x 杠杆，成交必挂硬止损，绝不扛单。",
         ]
