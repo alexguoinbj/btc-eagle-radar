@@ -802,6 +802,39 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] 钉钉 Webhook 推送失败: {exc}", flush=True)
 
+    bark_key = os.getenv("BARK_KEY", "").strip()
+    if bark_key:
+        try:
+            # 兼容传入纯 key 或 https://api.day.app/<key>
+            if bark_key.startswith("http://") or bark_key.startswith("https://"):
+                bark_endpoint = bark_key.rstrip("/")
+            else:
+                bark_endpoint = f"https://api.day.app/{bark_key}"
+            # 为 iOS 锁屏通知清理 Markdown 粗体/反引号符号，让手机弹窗更清爽易读
+            plain_body = (
+                markdown_body.replace("**", "")
+                .replace("`", "")
+                .replace("### ", "")
+                .replace("## ", "")
+            )
+            is_urgent = ("买入做多" in title) or ("卖出做空" in title)
+            payload = {
+                "title": title,
+                "body": plain_body,
+                "group": "BTC雷达",
+                "ttl": 600,
+                "level": "timeSensitive" if is_urgent else "active",
+            }
+            r = requests.post(bark_endpoint, json=payload, timeout=15)
+            r.raise_for_status()
+            js = r.json()
+            if js.get("code") == 200:
+                sent.append("Bark(OK)")
+            else:
+                print(f"[WARN] Bark 返回异常 ({js.get('code')}): {js.get('message')}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] Bark 推送失败: {exc}", flush=True)
+
     return sent
 
 
