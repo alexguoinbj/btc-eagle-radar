@@ -19,10 +19,14 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import os
 import sys
 import time
+import urllib.parse
 import warnings
 from pathlib import Path
 from typing import Any
@@ -663,6 +667,33 @@ def send_wechat_notification(title: str, markdown_body: str) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] 企业微信 Webhook 推送失败: {exc}", flush=True)
 
+    ding_url = os.getenv("DINGTALK_WEBHOOK_URL", "").strip()
+    if ding_url:
+        try:
+            target_url = ding_url
+            ding_secret = os.getenv("DINGTALK_SECRET", "").strip()
+            if ding_secret:
+                ts_ms = str(round(time.time() * 1000))
+                str_to_sign = f"{ts_ms}\n{ding_secret}".encode("utf-8")
+                hmac_code = hmac.new(ding_secret.encode("utf-8"), str_to_sign, digestmod=hashlib.sha256).digest()
+                sign = urllib.parse.quote_plus(base64.b64encode(hmac_code))
+                sep = "&" if "?" in target_url else "?"
+                target_url = f"{target_url}{sep}timestamp={ts_ms}&sign={sign}"
+
+            r = requests.post(
+                target_url,
+                json={"msgtype": "markdown", "markdown": {"title": title, "text": f"### {title}\n\n{markdown_body}"}},
+                timeout=15,
+            )
+            r.raise_for_status()
+            js = r.json()
+            if js.get("errcode") == 0:
+                sent.append("DingTalk(OK)")
+            else:
+                print(f"[WARN] 钉钉 Webhook 返回异常 ({js.get('errcode')}): {js.get('errmsg')}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] 钉钉 Webhook 推送失败: {exc}", flush=True)
+
     return sent
 
 
@@ -721,7 +752,7 @@ def maybe_notify_and_write_summary(
             )
     else:
         print(
-            "[NOTIFY] 未检测到微信密钥环境变量（请配置 PUSHPLUS_TOKEN / SERVERCHAN_SENDKEY / WECOM_WEBHOOK_URL 任一）。",
+            "[NOTIFY] 未检测到推送密钥环境变量（请配置 PUSHPLUS_TOKEN / SERVERCHAN_SENDKEY / WECOM_WEBHOOK_URL / DINGTALK_WEBHOOK_URL 任一）。",
             flush=True,
         )
 
