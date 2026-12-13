@@ -2,8 +2,8 @@ name: BTC Eagle 3x Live Radar
 
 on:
   schedule:
-    # 每小时第 05 分与 35 分自动扫描（完美覆盖每天 6 个 4H K 线收盘后第 5 分钟）
-    - cron: "5,35 * * * *"
+    # 每 5 分钟自动扫描一次
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       force_notify:
