@@ -151,7 +151,7 @@ class CachedLiveVolRadar:
                 )
             horizons_out[h_name] = curve
 
-        signal = evaluate_actionable_signal(latest_close, horizons_out)
+        signal = evaluate_actionable_signal(latest_close, horizons_out, self.cfg)
         return {
             "timestamp_utc": latest_ts.strftime("%Y-%m-%d %H:%M"),
             "timestamp_bjt": latest_ts.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M"),
@@ -168,71 +168,68 @@ def _find_row(curve: list[dict[str, Any]], pct: float) -> dict[str, Any]:
     return curve[0]
 
 
-def evaluate_actionable_signal(close: float, horizons_out: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """根据 1h / 4h 上升、下降与总振幅概率，判断当前是否为“合适的点”并给出操作建议。"""
+def evaluate_actionable_signal(
+    close: float,
+    horizons_out: dict[str, list[dict[str, Any]]],
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """根据 1h 买多/买空概率（黄金档 >= 65%）判断是否弹窗提醒，其余时间彻底静音。"""
+    alert_cfg = (cfg or {}).get("alerts", {})
+    min_side_prob = float(alert_cfg.get("min_1h_side_prob", 0.65))
+    bi_margin = float(alert_cfg.get("bidirectional_margin", 0.10))
+
     c1 = horizons_out["1h"]
     c4 = horizons_out["4h"]
 
     r1_05 = _find_row(c1, 0.5)
     r1_10 = _find_row(c1, 1.0)
-    r4_10 = _find_row(c4, 1.0)
     r4_20 = _find_row(c4, 2.0)
 
     p1_up = r1_05["prob_up"]
     p1_dn = r1_05["prob_down"]
     p1_rng1 = r1_10["prob_range"]
-    p4_up = r4_10["prob_up"]
-    p4_dn = r4_10["prob_down"]
     p4_rng2 = r4_20["prob_range"]
 
-    diff_1h = p1_up - p1_dn
-    diff_4h = p4_up - p4_dn
-
-    if p1_up >= 0.40 and diff_1h >= 0.12 and diff_4h >= 0.05:
-        action = "BIAS_LONG"
-        label = "偏向做多（合适点）"
-        reason = (
-            f"1h 上涨≥0.5%概率({p1_up*100:.1f}%)显著高于下跌({p1_dn*100:.1f}%)，"
-            f"且 4h 上涨≥1%({p4_up*100:.1f}%)同样占优，1h 总振幅≥1%概率 {p1_rng1*100:.1f}%。"
-        )
-        targets = {"tp_1": round(close * 1.005, 1), "tp_2": round(close * 1.010, 1), "sl_ref": round(close * 0.990, 1)}
-    elif p1_dn >= 0.40 and (-diff_1h) >= 0.12 and (-diff_4h) >= 0.05:
-        action = "BIAS_SHORT"
-        label = "偏向做空（合适点）"
-        reason = (
-            f"1h 下跌≥0.5%概率({p1_dn*100:.1f}%)显著高于上涨({p1_up*100:.1f}%)，"
-            f"且 4h 下跌≥1%({p4_dn*100:.1f}%)同样占优，1h 总振幅≥1%概率 {p1_rng1*100:.1f}%。"
-        )
-        targets = {"tp_1": round(close * 0.995, 1), "tp_2": round(close * 0.990, 1), "sl_ref": round(close * 1.010, 1)}
-    elif p1_rng1 >= 0.50 or p4_rng2 >= 0.60:
-        action = "VOL_BREAKOUT"
-        label = "高波动变盘点（双向突破 / 不猜方向）"
-        reason = (
-            f"1h 总振幅≥1%概率高达 {p1_rng1*100:.1f}%（4h≥2%概率 {p4_rng2*100:.1f}%），"
-            f"但多空概率接近（1h Up {p1_up*100:.1f}% vs Down {p1_dn*100:.1f}%），适合上下挂条件突破单或轻仓观望。"
-        )
-        targets = {"buy_stop": round(close * 1.004, 1), "sell_stop": round(close * 0.996, 1)}
-    elif p1_rng1 < 0.20 and p4_rng2 < 0.20:
-        action = "CALM_WAIT"
-        label = "低波动平静期（建议观望 / 勿追合约）"
-        reason = (
-            f"1h 总振幅≥1%概率仅 {p1_rng1*100:.1f}%，4h≥2%概率仅 {p4_rng2*100:.1f}%，"
-            f"波动空间不足覆盖高频手续费，建议空仓等待波动放大。"
-        )
-        targets = {}
+    max_side = max(p1_up, p1_dn)
+    if max_side >= min_side_prob:
+        if p1_up >= min_side_prob and p1_dn >= min_side_prob and abs(p1_up - p1_dn) < bi_margin:
+            action = "VOL_BREAKOUT"
+            label = "要变盘了，先别猜方向"
+            reason = (
+                f"1h 买多({p1_up*100:.1f}%)与买空({p1_dn*100:.1f}%)双双≥{min_side_prob*100:.0f}%，"
+                f"属于双向大波动，适合涨破跟多或跌破跟空。"
+            )
+            targets = {"buy_stop": round(close * 1.004, 1), "sell_stop": round(close * 0.996, 1)}
+        elif p1_up >= p1_dn:
+            action = "BIAS_LONG"
+            label = "偏向做多"
+            reason = (
+                f"1h 买多赚≥0.5%概率高达 {p1_up*100:.1f}%（≥{min_side_prob*100:.0f}% 黄金门槛），"
+                f"明显高于买空({p1_dn*100:.1f}%)。"
+            )
+            targets = {"tp_1": round(close * 1.005, 1), "tp_2": round(close * 1.010, 1), "sl_ref": round(close * 0.990, 1)}
+        else:
+            action = "BIAS_SHORT"
+            label = "偏向做空"
+            reason = (
+                f"1h 买空赚≥0.5%概率高达 {p1_dn*100:.1f}%（≥{min_side_prob*100:.0f}% 黄金门槛），"
+                f"明显高于买多({p1_up*100:.1f}%)。"
+            )
+            targets = {"tp_1": round(close * 0.995, 1), "tp_2": round(close * 0.990, 1), "sl_ref": round(close * 1.010, 1)}
+        is_alert = True
     else:
-        action = "NEUTRAL_WAIT"
-        label = "中性震荡（暂非高赔率点，观望为主）"
+        action = "CALM_WAIT" if (p1_rng1 < 0.20 and p4_rng2 < 0.20) else "NEUTRAL_WAIT"
+        label = "未达65%门槛，静音观望"
         reason = (
-            f"1h 上涨≥0.5%({p1_up*100:.1f}%) vs 下跌≥0.5%({p1_dn*100:.1f}%) 优势不明显，"
-            f"1h 总振幅≥1%概率 {p1_rng1*100:.1f}%，等待更明确的不对称机会。"
+            f"1h 买多({p1_up*100:.1f}%) / 买空({p1_dn*100:.1f}%) 均未达到 {min_side_prob*100:.0f}% 提醒线，保持静音。"
         )
         targets = {}
+        is_alert = False
 
     return {
         "action": action,
         "label": label,
-        "is_alert": action in {"BIAS_LONG", "BIAS_SHORT", "VOL_BREAKOUT"},
+        "is_alert": is_alert,
         "reason": reason,
         "reference_levels": targets,
     }

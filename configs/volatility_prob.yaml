@@ -28,6 +28,12 @@ volatility:
   # 强制跨阈值单调递减约束：P(>=0.5%) >= P(>=1%) >= ... >= P(>=5%)
   enforce_monotonicity: true
 
+alerts:
+  # 黄金档：1h 买多或买空（赚>=0.5%）任意一方概率 >= 65% 才弹窗提醒（日均 1~2 次，实测命中 63.7%~65.2%）
+  min_1h_side_prob: 0.65
+  # 当多空双方同时 >= 65% 且差距小于该值时，提示双向大波动
+  bidirectional_margin: 0.10
+
 modeling:
   train_days: 45
   test_days: 7
