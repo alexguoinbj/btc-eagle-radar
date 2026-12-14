@@ -280,7 +280,7 @@ def format_dingtalk_markdown(snap: dict[str, Any], keyword: str = "") -> tuple[s
 
 
 def format_bark_message(snap: dict[str, Any]) -> tuple[str, str]:
-    """将快照渲染为适合 iOS Bark 弹窗的直白大白话通知。"""
+    """将快照渲染为适合 iOS Bark 弹窗的直白大白话通知（置顶展示买多/买空赚钱概率）。"""
     sig = snap["signal"]
     action = sig["action"]
     refs = sig["reference_levels"]
@@ -294,24 +294,28 @@ def format_bark_message(snap: dict[str, Any]) -> tuple[str, str]:
     short_titles = {
         "BIAS_LONG": "偏向做多",
         "BIAS_SHORT": "偏向做空",
-        "VOL_BREAKOUT": "要变盘了，先别猜方向",
-        "CALM_WAIT": "横盘不动，先观望",
-        "NEUTRAL_WAIT": "方向不明，先观望",
+        "VOL_BREAKOUT": "要变盘了",
+        "CALM_WAIT": "横盘观望",
+        "NEUTRAL_WAIT": "方向不明",
     }
-    title = f"BTC {snap['close']:.0f} | {short_titles.get(action, sig['label'])}"
+    title = (
+        f"BTC {snap['close']:.0f} | "
+        f"1h多{r1_05['prob_up']*100:.0f}% 空{r1_05['prob_down']*100:.0f}% ({short_titles.get(action, sig['label'])})"
+    )
 
-    lines = [f"{snap['timestamp_bjt'][-5:]} 现价 {snap['close']:.1f}"]
+    lines = [
+        f"【1h 赚≥0.5%概率】买多 {r1_05['prob_up']*100:.0f}% | 买空 {r1_05['prob_down']*100:.0f}%",
+        f"【4h 赚≥1.0%概率】买多 {r4_10['prob_up']*100:.0f}% | 买空 {r4_10['prob_down']*100:.0f}%",
+        f"【波动有多大】1h振幅≥1%: {r1_10['prob_range']*100:.0f}% | 4h≥2%: {r4_20['prob_range']*100:.0f}%",
+    ]
     if action == "VOL_BREAKOUT" and refs:
-        lines.append(f"建议：先别市价开，涨破 {refs['buy_stop']} 再跟多，跌破 {refs['sell_stop']} 再跟空")
+        lines.append(f"参考：涨破 {refs['buy_stop']} 跟多 / 跌破 {refs['sell_stop']} 跟空")
     elif action == "BIAS_LONG" and refs:
-        lines.append(f"建议：上涨概率占优，止盈看 {refs['tp_1']}/{refs['tp_2']}，跌破 {refs['sl_ref']} 止损")
+        lines.append(f"参考：做多止盈 {refs['tp_1']}/{refs['tp_2']}，跌破 {refs['sl_ref']} 止损")
     elif action == "BIAS_SHORT" and refs:
-        lines.append(f"建议：下跌概率占优，止盈看 {refs['tp_1']}/{refs['tp_2']}，涨破 {refs['sl_ref']} 止损")
+        lines.append(f"参考：做空止盈 {refs['tp_1']}/{refs['tp_2']}，涨破 {refs['sl_ref']} 止损")
     else:
-        lines.append("建议：波动偏小或方向模糊，先空仓等机会")
-
-    lines.append(f"未来1h：大波动(≥1%)概率 {r1_10['prob_range']*100:.0f}%（涨≥0.5% {r1_05['prob_up']*100:.0f}% / 跌 {r1_05['prob_down']*100:.0f}%）")
-    lines.append(f"未来4h：大波动(≥2%)概率 {r4_20['prob_range']*100:.0f}%（涨≥1% {r4_10['prob_up']*100:.0f}% / 跌 {r4_10['prob_down']*100:.0f}%）")
+        lines.append("参考：波动小或胜率接近，先空仓观望")
     return title, "\n".join(lines)
 
 
