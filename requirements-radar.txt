@@ -1,0 +1,9 @@
+# 波动率概率雷达轻量依赖（专供 GitHub Actions，不含 2GB PyTorch，安装仅需 ~10 秒）
+pandas>=2.2.0
+pyarrow>=14.0.0
+numpy>=1.26.0
+lightgbm>=4.3.0
+scikit-learn>=1.5.0
+joblib>=1.4.0
+PyYAML>=6.0.0
+requests>=2.31.0

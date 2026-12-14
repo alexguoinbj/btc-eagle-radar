@@ -1,0 +1,50 @@
+# BTC 超短线（1h / 4h）多宽度波动率超越概率估计线配置中心
+# 独立于方向交易线，专注校准“未来 H 内波动宽度 >= τ 的真实概率分布”。
+
+project:
+  name: "btc_volatility_prob"
+  symbol: "BTCUSDT"
+  base_dir: "./data"
+
+time:
+  interval: "15m"
+  allowed_intervals: ["15m", "5m"]
+
+volatility:
+  # 关注的未来时间窗口（单位：15m K 线根数）
+  horizons:
+    1h: 4
+    4h: 16
+  # 波动宽度阶梯（0.5% / 1% / 2% / 3% / 5%）
+  thresholds: [0.005, 0.01, 0.02, 0.03, 0.05]
+  # 同步输出的四类波动定义：
+  # - range: (max_high - min_low) / close_t （高低总振幅）
+  # - excursion: max(up_pct, down_pct)       （单边最大偏离）
+  # - up: (max_high - close_t) / close_t     （向上最大触碰涨幅）
+  # - down: (close_t - min_low) / close_t    （向下最大触碰跌幅）
+  metrics: ["range", "excursion", "up", "down"]
+  # 概率校准方式：isotonic（等渗回归，推荐）或 none
+  calibration_method: "isotonic"
+  # 强制跨阈值单调递减约束：P(>=0.5%) >= P(>=1%) >= ... >= P(>=5%)
+  enforce_monotonicity: true
+
+modeling:
+  train_days: 45
+  test_days: 7
+  # Purge Gap 至少等于最大 horizon（4h = 16 根 15m）
+  purge_gap_bars: 16
+  val_ratio: 0.25
+  min_positive_samples: 15
+  lgbm_params:
+    objective: "binary"
+    metric: "binary_logloss"
+    learning_rate: 0.03
+    num_leaves: 15
+    min_child_samples: 60
+    subsample: 0.8
+    colsample_bytree: 0.8
+    n_estimators: 300
+    random_state: 42
+    n_jobs: -1
+    verbose: -1
+  early_stopping_rounds: 30

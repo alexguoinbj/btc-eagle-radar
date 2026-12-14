@@ -1,0 +1,64 @@
+name: BTC 15m Volatility Probability Radar
+
+on:
+  schedule:
+    # 错峰每 15 分钟触发一次（避开整点高峰延迟）；如想更省私有库额度可改为 "2,32 * * * *"（每30分钟）
+    - cron: "2,17,32,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      notify_all:
+        description: "强制推送当前快照（即使为观望状态也发钉钉，用于测试）"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: btc-vol-radar
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "requirements-radar.txt"
+
+      - name: Install lightweight dependencies
+        run: pip install -q -r requirements-radar.txt
+
+      - name: Compute UTC date key for daily model cache
+        id: date
+        run: echo "utc_day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache daily calibrated volatility models
+        uses: actions/cache@v4
+        with:
+          path: data/cache/vol_radar
+          key: vol-radar-model-${{ steps.date.outputs.utc_day }}
+
+      - name: Run BTC Volatility Probability Radar & Push to DingTalk
+        env:
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          DINGTALK_KEYWORD: ${{ secrets.DINGTALK_KEYWORD }}
+        run: |
+          EXTRA_FLAGS=""
+          if [ "${{ github.event.inputs.notify_all }}" = "true" ]; then
+            EXTRA_FLAGS="--notify-all"
+          fi
+          python scripts/live_signal_monitor.py $EXTRA_FLAGS
