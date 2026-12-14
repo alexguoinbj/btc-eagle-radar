@@ -268,6 +268,47 @@ def format_dingtalk_markdown(snap: dict[str, Any], keyword: str = "") -> tuple[s
     return title, "\n\n".join(lines)
 
 
+def format_bark_message(snap: dict[str, Any]) -> tuple[str, str]:
+    """将快照渲染为适合 iOS Bark 弹窗的精炼标题与正文。"""
+    sig = snap["signal"]
+    title = f"BTC {snap['close']:.0f} | {sig['label']}"
+    c1 = snap["horizons"]["1h"]
+    c4 = snap["horizons"]["4h"]
+    r1_05 = _find_row(c1, 0.5)
+    r1_10 = _find_row(c1, 1.0)
+    r4_10 = _find_row(c4, 1.0)
+    r4_20 = _find_row(c4, 2.0)
+
+    lines = [
+        f"时间: {snap['timestamp_bjt']} | 现价: {snap['close']:.2f}",
+        f"1h ≥0.5%: 涨{r1_05['prob_up']*100:.0f}% / 跌{r1_05['prob_down']*100:.0f}% | 1h ≥1%振幅: {r1_10['prob_range']*100:.0f}%",
+        f"4h ≥1.0%: 涨{r4_10['prob_up']*100:.0f}% / 跌{r4_10['prob_down']*100:.0f}% | 4h ≥2%振幅: {r4_20['prob_range']*100:.0f}%",
+    ]
+    if sig["reference_levels"]:
+        ref_txt = " | ".join(f"{k}:{v}" for k, v in sig["reference_levels"].items())
+        lines.append(f"参考位: {ref_txt}")
+    return title, "\n".join(lines)
+
+
+def send_bark_notification(
+    bark_url: str,
+    title: str,
+    body: str,
+    group: str = "BTC波动雷达",
+) -> dict[str, Any]:
+    """通过 Bark POST JSON 接口推送 iOS 通知（支持多行正文与中文，无 URL 截断问题）。"""
+    url = bark_url.strip().rstrip("/")
+    payload = {
+        "title": title,
+        "body": body,
+        "group": group,
+        "level": "timeSensitive",
+    }
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
 def send_dingtalk_markdown(
     webhook_url: str,
     title: str,
@@ -337,7 +378,8 @@ def main() -> None:
     parser.add_argument("--dingtalk-webhook", default=None, help="钉钉 Webhook URL（优先读取环境变量 DINGTALK_WEBHOOK）")
     parser.add_argument("--dingtalk-secret", default=None, help="钉钉加签密钥（可选，环境变量 DINGTALK_SECRET）")
     parser.add_argument("--dingtalk-keyword", default="", help="钉钉自定义安全关键词（可选，环境变量 DINGTALK_KEYWORD）")
-    parser.add_argument("--notify-all", action="store_true", help="即使为观望状态也推送钉钉（用于测试连通性）")
+    parser.add_argument("--bark-url", default=None, help="Bark 推送基础 URL，如 https://api.day.app/<key>（环境变量 BARK_URL）")
+    parser.add_argument("--notify-all", action="store_true", help="即使为观望状态也推送（用于测试连通性）")
     parser.add_argument("--log-jsonl", default="data/reports/live_signal_log.jsonl", help="信号日志追加文件")
     args = parser.parse_args()
 
@@ -347,6 +389,7 @@ def main() -> None:
     webhook = args.dingtalk_webhook or os.environ.get("DINGTALK_WEBHOOK", "").strip()
     secret = args.dingtalk_secret or os.environ.get("DINGTALK_SECRET", "").strip() or None
     keyword = args.dingtalk_keyword or os.environ.get("DINGTALK_KEYWORD", "").strip()
+    bark_url = args.bark_url or os.environ.get("BARK_URL", "").strip()
 
     today_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     cache_path = Path(args.cache_dir) / f"radar_{today_utc}.joblib"
@@ -373,11 +416,22 @@ def main() -> None:
 
         should_push = snap["signal"]["is_alert"] or args.notify_all
         if should_push and webhook:
-            title, md_text = format_dingtalk_markdown(snap, keyword=keyword)
-            res = send_dingtalk_markdown(webhook, title, md_text, secret=secret)
-            print(f"[DingTalk] 推送回执: {res}", flush=True)
-            if res.get("errcode", 0) != 0:
-                print(f"[DingTalk WARNING] 推送被拒，请检查机器人安全设置（关键词/加签）: {res}", flush=True)
+            try:
+                title, md_text = format_dingtalk_markdown(snap, keyword=keyword)
+                res = send_dingtalk_markdown(webhook, title, md_text, secret=secret)
+                print(f"[DingTalk] 推送回执: {res}", flush=True)
+                if res.get("errcode", 0) != 0:
+                    print(f"[DingTalk WARNING] 推送被拒，请检查机器人安全设置（关键词/加签）: {res}", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[DingTalk ERROR] 推送异常: {exc}", flush=True)
+
+        if should_push and bark_url:
+            try:
+                b_title, b_body = format_bark_message(snap)
+                b_res = send_bark_notification(bark_url, b_title, b_body)
+                print(f"[Bark] 推送回执: {b_res}", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Bark ERROR] 推送异常: {exc}", flush=True)
 
         if not args.watch:
             break

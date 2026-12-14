@@ -51,11 +51,12 @@ jobs:
           path: data/cache/vol_radar
           key: vol-radar-model-${{ steps.date.outputs.utc_day }}
 
-      - name: Run BTC Volatility Probability Radar & Push to DingTalk
+      - name: Run BTC Volatility Probability Radar & Push Notifications
         env:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
           DINGTALK_KEYWORD: ${{ secrets.DINGTALK_KEYWORD }}
+          BARK_URL: ${{ secrets.BARK_URL }}
         run: |
           EXTRA_FLAGS=""
           if [ "${{ github.event.inputs.notify_all }}" = "true" ]; then
