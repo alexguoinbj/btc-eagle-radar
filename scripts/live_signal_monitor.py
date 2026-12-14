@@ -239,39 +239,51 @@ def evaluate_actionable_signal(close: float, horizons_out: dict[str, list[dict[s
 
 
 def format_dingtalk_markdown(snap: dict[str, Any], keyword: str = "") -> tuple[str, str]:
-    """将快照渲染为钉钉手机端易读的 Markdown 推送卡片。"""
+    """将快照渲染为钉钉手机端大白话 Markdown 推送卡片。"""
     sig = snap["signal"]
     prefix = f"[{keyword}] " if keyword else ""
-    title = f"{prefix}BTC {snap['close']:.0f} | {sig['label']}"
+    action = sig["action"]
+    refs = sig["reference_levels"]
+
+    short_titles = {
+        "BIAS_LONG": "偏向做多",
+        "BIAS_SHORT": "偏向做空",
+        "VOL_BREAKOUT": "要变盘了，先别猜方向",
+        "CALM_WAIT": "死鱼横盘，先观望",
+        "NEUTRAL_WAIT": "方向不明，先观望",
+    }
+    title = f"{prefix}BTC {snap['close']:.0f} | {short_titles.get(action, sig['label'])}"
 
     lines = [
-        f"### {prefix}BTC 波动概率雷达",
-        f"- **时间(BJT)**：`{snap['timestamp_bjt']}`",
-        f"- **最新价**：**{snap['close']:.2f} USDT**",
-        f"- **当前信号**：**{sig['label']}**",
-        f"- **判定依据**：{sig['reason']}",
+        f"### {prefix}BTC 实时提醒（{snap['timestamp_bjt']}）",
+        f"- **当前价格**：**{snap['close']:.2f} USDT**",
+        f"- **一句话建议**：**{short_titles.get(action, sig['label'])}**",
     ]
-    if sig["reference_levels"]:
-        ref_txt = " | ".join(f"{k}: `{v}`" for k, v in sig["reference_levels"].items())
-        lines.append(f"- **参考价位**：{ref_txt}")
+    if action == "VOL_BREAKOUT" and refs:
+        lines.append(f"- **怎么操作**：现在别市价乱开，**涨破 `{refs['buy_stop']}` 再追多，跌破 `{refs['sell_stop']}` 再追空**（没突破就空仓）")
+    elif action == "BIAS_LONG" and refs:
+        lines.append(f"- **参考点位**：目标止盈 `{refs['tp_1']}` / `{refs['tp_2']}`，跌破 `{refs['sl_ref']}` 认错止损")
+    elif action == "BIAS_SHORT" and refs:
+        lines.append(f"- **参考点位**：目标止盈 `{refs['tp_1']}` / `{refs['tp_2']}`，涨破 `{refs['sl_ref']}` 认错止损")
 
     for h_name in ["1h", "4h"]:
         lines.append("")
-        lines.append(f"**未来 {h_name} 上升 / 下降 / 总振幅概率：**")
+        lines.append(f"**未来 {h_name} 涨跌与波动概率：**")
         for r in snap["horizons"][h_name]:
             if r["threshold_pct"] >= 5.0 and h_name == "1h":
                 continue
             lines.append(
-                f"- `≥{r['threshold_pct']:g}%` ({r['down_price']:.0f}~{r['up_price']:.0f})："
-                f"涨 **{r['prob_up']*100:.0f}%** / 跌 **{r['prob_down']*100:.0f}%** / 振幅 **{r['prob_range']*100:.0f}%**"
+                f"- 波动 `≥{r['threshold_pct']:g}%` ({r['down_price']:.0f}~{r['up_price']:.0f})："
+                f"向上摸到 **{r['prob_up']*100:.0f}%** | 向下摸到 **{r['prob_down']*100:.0f}%** | 总振幅 **{r['prob_range']*100:.0f}%**"
             )
     return title, "\n\n".join(lines)
 
 
 def format_bark_message(snap: dict[str, Any]) -> tuple[str, str]:
-    """将快照渲染为适合 iOS Bark 弹窗的精炼标题与正文。"""
+    """将快照渲染为适合 iOS Bark 弹窗的直白大白话通知。"""
     sig = snap["signal"]
-    title = f"BTC {snap['close']:.0f} | {sig['label']}"
+    action = sig["action"]
+    refs = sig["reference_levels"]
     c1 = snap["horizons"]["1h"]
     c4 = snap["horizons"]["4h"]
     r1_05 = _find_row(c1, 0.5)
@@ -279,14 +291,27 @@ def format_bark_message(snap: dict[str, Any]) -> tuple[str, str]:
     r4_10 = _find_row(c4, 1.0)
     r4_20 = _find_row(c4, 2.0)
 
-    lines = [
-        f"时间: {snap['timestamp_bjt']} | 现价: {snap['close']:.2f}",
-        f"1h ≥0.5%: 涨{r1_05['prob_up']*100:.0f}% / 跌{r1_05['prob_down']*100:.0f}% | 1h ≥1%振幅: {r1_10['prob_range']*100:.0f}%",
-        f"4h ≥1.0%: 涨{r4_10['prob_up']*100:.0f}% / 跌{r4_10['prob_down']*100:.0f}% | 4h ≥2%振幅: {r4_20['prob_range']*100:.0f}%",
-    ]
-    if sig["reference_levels"]:
-        ref_txt = " | ".join(f"{k}:{v}" for k, v in sig["reference_levels"].items())
-        lines.append(f"参考位: {ref_txt}")
+    short_titles = {
+        "BIAS_LONG": "偏向做多",
+        "BIAS_SHORT": "偏向做空",
+        "VOL_BREAKOUT": "要变盘了，先别猜方向",
+        "CALM_WAIT": "横盘不动，先观望",
+        "NEUTRAL_WAIT": "方向不明，先观望",
+    }
+    title = f"BTC {snap['close']:.0f} | {short_titles.get(action, sig['label'])}"
+
+    lines = [f"{snap['timestamp_bjt'][-5:]} 现价 {snap['close']:.1f}"]
+    if action == "VOL_BREAKOUT" and refs:
+        lines.append(f"建议：先别市价开，涨破 {refs['buy_stop']} 再跟多，跌破 {refs['sell_stop']} 再跟空")
+    elif action == "BIAS_LONG" and refs:
+        lines.append(f"建议：上涨概率占优，止盈看 {refs['tp_1']}/{refs['tp_2']}，跌破 {refs['sl_ref']} 止损")
+    elif action == "BIAS_SHORT" and refs:
+        lines.append(f"建议：下跌概率占优，止盈看 {refs['tp_1']}/{refs['tp_2']}，涨破 {refs['sl_ref']} 止损")
+    else:
+        lines.append("建议：波动偏小或方向模糊，先空仓等机会")
+
+    lines.append(f"未来1h：大波动(≥1%)概率 {r1_10['prob_range']*100:.0f}%（涨≥0.5% {r1_05['prob_up']*100:.0f}% / 跌 {r1_05['prob_down']*100:.0f}%）")
+    lines.append(f"未来4h：大波动(≥2%)概率 {r4_20['prob_range']*100:.0f}%（涨≥1% {r4_10['prob_up']*100:.0f}% / 跌 {r4_10['prob_down']*100:.0f}%）")
     return title, "\n".join(lines)
 
 
