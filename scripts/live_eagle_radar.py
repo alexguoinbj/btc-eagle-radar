@@ -1,4 +1,4 @@
-"""熬鹰风格双引擎 BTC 3倍杠杆实时雷达（S1 跨市场狙击 + S4 4H趋势 + 红字快讯熔断器）。
+"""BTC 双引擎 3倍杠杆实时策略雷达（S1 跨市场狙击 + S4 4H趋势 + 红字快讯熔断器）。
 
 基于 12 个月严格防泄露回测筛选出的高胜率、正期望双引擎：
 1. 引擎 S1（王牌狙击，回测 3x +48.56%，最大回撤 -10.02%，PF 2.45）：
@@ -532,7 +532,7 @@ def render_dashboard(now_utc: pd.Timestamp, btc: dict[str, Any], macro: dict[str
 
     lines = [
         "=" * 76,
-        f"🦅 BTC 熬鹰双引擎 3x 实时雷达 | 北京时间: {now_bj}",
+        f"📡 BTC 双引擎 3x 策略雷达 | 北京时间: {now_bj}",
         "=" * 76,
         f"【综合指令】 {sig['final_action']}",
         "-" * 76,
@@ -638,7 +638,7 @@ def render_markdown_card(
         title = f"☕BTC雷达巡检 | 空仓观望 @ {btc['live_price']:,.0f}"
 
     md = [
-        f"## 🦅 BTC 熬鹰双引擎 3x 实时雷达（{now_bj}）",
+        f"## 📡 BTC 双引擎 3x 策略雷达（{now_bj}）",
         f"**综合结论**：{sig['final_action']}",
     ]
 
@@ -926,7 +926,7 @@ def run_once(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="BTC 熬鹰双引擎 3x 实时雷达")
+    parser = argparse.ArgumentParser(description="BTC 双引擎 3x 策略雷达")
     parser.add_argument("--watch", type=int, default=0, help="持续轮询间隔秒数（0 表示仅运行一次）")
     parser.add_argument("--max-duration", type=int, default=0, help="持续轮询最长运行总秒数（0 表示不限时，用于云端容器平滑接力）")
     parser.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
